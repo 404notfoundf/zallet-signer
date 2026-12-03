@@ -14,6 +14,10 @@ pczt = { version = "=0.10.0", features = ["signer"] }
 pkcs8 = { version = "0.10.2", features = ["encryption", "pem"] }
 rpassword = "7.4"
 ripemd = "0.1"
+sapling-crypto = { version = "=0.9.0", default-features = false, features = ["std"] }
+zcash_address = "=0.14.0"
+zcash_protocol = "=0.11.0"
+rand_core = { version = "0.6", features = ["getrandom"] }
 secp256k1 = "=0.33.0"
 zcash_transparent = "=0.11.0"
 serde = { version = "1", features = ["derive"] }
