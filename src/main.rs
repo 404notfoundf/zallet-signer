@@ -15,7 +15,7 @@ mod policy;
 
 #[derive(Parser)]
 #[command(
-    about = "Sign a policy-approved transparent P2PKH input in a Zallet PCZT, optionally with Sapling outputs"
+    about = "Sign policy-approved transparent P2PKH inputs in a Zallet PCZT with optional Sapling or Ironwood outputs"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -34,7 +34,7 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Sign a P2PKH PCZT with optional policy-approved Sapling outputs.
+    /// Sign a P2PKH PCZT with policy-approved Sapling or Ironwood outputs.
     Sign {
         #[arg(long)]
         pczt: PathBuf,

@@ -21,6 +21,8 @@ pub(crate) struct Policy {
     outputs: Vec<ExpectedOutput>,
     #[serde(default)]
     sapling_outputs: Vec<ExpectedSaplingOutput>,
+    #[serde(default)]
+    ironwood_outputs: Vec<ExpectedIronwoodOutput>,
     max_fee_zat: u64,
 }
 
@@ -55,6 +57,14 @@ struct ExpectedSaplingOutput {
     user_address: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedIronwoodOutput {
+    value_zat: u64,
+    recipient_hex: String,
+    user_address: String,
+}
+
 pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretKey) -> Result<()> {
     ensure!(
         pczt.sapling().spends().is_empty(),
@@ -63,10 +73,6 @@ pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretK
     ensure!(
         pczt.orchard().actions().is_empty(),
         "Orchard actions are not supported"
-    );
-    ensure!(
-        pczt.ironwood().actions().is_empty(),
-        "Ironwood actions are not supported"
     );
     ensure!(
         !policy.inputs.is_empty(),
@@ -91,6 +97,7 @@ pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretK
     if !pczt.sapling().outputs().is_empty() {
         verify_sapling_outputs(pczt)?;
     }
+    let ironwood_value_sum = verify_ironwood_outputs(pczt, &policy.ironwood_outputs)?;
     ensure!(
         *pczt.global().tx_version() == policy.tx_version,
         "transaction version does not match policy"
@@ -188,7 +195,12 @@ pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretK
         "Sapling value_sum does not match the Sapling output values"
     );
 
-    let net_fee = calculate_fee(input_total, output_total, *pczt.sapling().value_sum())
+    let shielded_value_sum = pczt
+        .sapling()
+        .value_sum()
+        .checked_add(ironwood_value_sum)
+        .context("shielded value sum overflow")?;
+    let net_fee = calculate_fee(input_total, output_total, shielded_value_sum)
         .context("transaction value balance overflow")?;
     ensure!(net_fee >= 0, "outputs exceed inputs");
     ensure!(
@@ -276,6 +288,127 @@ fn verify_sapling_outputs(pczt: &Pczt) -> Result<()> {
     Ok(())
 }
 
+fn verify_ironwood_outputs(
+    pczt: &Pczt,
+    expected_outputs: &[ExpectedIronwoodOutput],
+) -> Result<i128> {
+    let bundle = pczt.ironwood();
+    if bundle.actions().is_empty() {
+        ensure!(
+            expected_outputs.is_empty(),
+            "policy authorizes Ironwood outputs but PCZT has no Ironwood actions"
+        );
+        ensure!(
+            signed_value_sum(*bundle.value_sum()) == 0,
+            "empty Ironwood bundle has a nonzero value sum"
+        );
+        return Ok(0);
+    }
+
+    ensure!(
+        bundle.zkproof().is_some(),
+        "Ironwood proof is missing; run pczt_prove first"
+    );
+
+    let mut action_value_sum = 0i128;
+    let mut expected_index = 0usize;
+    for (index, action) in bundle.actions().iter().enumerate() {
+        let value = action
+            .output()
+            .value()
+            .as_ref()
+            .copied()
+            .with_context(|| format!("Ironwood action {index} output value is missing"))?;
+        let recipient = action
+            .output()
+            .recipient()
+            .as_ref()
+            .with_context(|| format!("Ironwood action {index} output recipient is missing"))?;
+        action_value_sum = action_value_sum
+            .checked_sub(i128::from(value))
+            .context("Ironwood action value sum overflow")?;
+
+        if value == 0 {
+            continue;
+        }
+
+        let expected = expected_outputs.get(expected_index).with_context(|| {
+            format!("Ironwood action {index} output is not authorized by policy")
+        })?;
+        let expected_recipient = hex::decode(&expected.recipient_hex).with_context(|| {
+            format!("policy Ironwood output {expected_index} has invalid receiver hex")
+        })?;
+        ensure!(
+            expected_recipient.as_slice() == recipient,
+            "Ironwood output {expected_index} recipient does not match policy"
+        );
+        ensure!(
+            expected.value_zat == value,
+            "Ironwood output {expected_index} amount does not match policy"
+        );
+        ensure!(
+            action.output().user_address().as_deref() == Some(expected.user_address.as_str()),
+            "Ironwood output {expected_index} address does not match policy"
+        );
+        ensure_address_contains_orchard(&expected.user_address, recipient).with_context(|| {
+            format!(
+                "policy Ironwood output {expected_index} address is invalid or does not contain the authorized receiver"
+            )
+        })?;
+        expected_index += 1;
+    }
+
+    ensure!(
+        expected_index == expected_outputs.len(),
+        "Ironwood output count does not match policy"
+    );
+
+    let bundle_value_sum = signed_value_sum(*bundle.value_sum());
+    ensure_no_ironwood_spends(action_value_sum, bundle_value_sum)?;
+
+    pczt::roles::verifier::Verifier::new(pczt.clone())
+        .with_ironwood(|parsed| {
+            for (index, action) in parsed.actions().iter().enumerate() {
+                if action.spend().dummy_sk().is_some() {
+                    return Err(pczt::roles::verifier::OrchardError::Custom(
+                        anyhow::anyhow!("Ironwood action {index} contains a dummy spending key"),
+                    ));
+                }
+                action.verify_cv_net().map_err(|error| {
+                    pczt::roles::verifier::OrchardError::Custom(anyhow::anyhow!(
+                        "Ironwood action {index} value commitment invalid: {error}"
+                    ))
+                })?;
+                action
+                    .output()
+                    .verify_note_commitment(action.spend())
+                    .map_err(|error| {
+                        pczt::roles::verifier::OrchardError::Custom(anyhow::anyhow!(
+                            "Ironwood action {index} note commitment invalid: {error}"
+                        ))
+                    })?;
+            }
+            Ok(())
+        })
+        .map_err(|error| anyhow::anyhow!("invalid Ironwood PCZT bundle: {error:?}"))?;
+
+    Ok(bundle_value_sum)
+}
+
+fn ensure_no_ironwood_spends(action_net: i128, bundle_net: i128) -> Result<()> {
+    // Every action value is spend minus output; equality with negative output totals proves spends sum to zero.
+    ensure!(
+        action_net == bundle_net,
+        "Ironwood value_sum does not match the action outputs; shielded spends are unsupported"
+    );
+    Ok(())
+}
+
+pub(crate) fn signed_value_sum((magnitude, negative): (u64, bool)) -> i128 {
+    let magnitude = i128::from(magnitude);
+    if negative { -magnitude } else { magnitude }
+}
+
 struct ParsedSaplingAddress {
     network: NetworkType,
     receiver: [u8; 43],
@@ -340,6 +473,59 @@ fn ensure_address_contains_sapling(address: &str, expected: &[u8]) -> Result<()>
     Ok(())
 }
 
+fn ensure_address_contains_orchard(address: &str, expected: &[u8]) -> Result<()> {
+    let parsed = ZcashAddress::try_from_encoded(address)?
+        .convert_if_network::<ParsedOrchardAddress>(NetworkType::Regtest)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    ensure!(
+        parsed.receiver.as_slice() == expected,
+        "address receiver differs from policy"
+    );
+    ensure!(
+        parsed.network == NetworkType::Regtest,
+        "address is not for regtest"
+    );
+    Ok(())
+}
+
+struct ParsedOrchardAddress {
+    network: NetworkType,
+    receiver: [u8; 43],
+}
+
+impl TryFromAddress for ParsedOrchardAddress {
+    type Error = anyhow::Error;
+
+    fn try_from_sapling(
+        _net: NetworkType,
+        _data: [u8; 43],
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        Err(ConversionError::User(anyhow::anyhow!(
+            "expected an Orchard receiver"
+        )))
+    }
+
+    fn try_from_unified(
+        net: NetworkType,
+        address: unified::Address,
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        let receiver = address
+            .items()
+            .into_iter()
+            .find_map(|receiver| match receiver {
+                Receiver::Orchard(bytes) => Some(bytes),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                ConversionError::User(anyhow::anyhow!("Unified Address has no Orchard receiver"))
+            })?;
+        Ok(Self {
+            network: net,
+            receiver,
+        })
+    }
+}
+
 pub(crate) fn p2pkh_script(secret_key: &SecretKey) -> Vec<u8> {
     let public_key = PublicKey::from_secret_key(secret_key).serialize();
     let sha256 = Sha256::digest(public_key);
@@ -359,6 +545,19 @@ mod tests {
     fn fee_includes_sapling_net_value() {
         assert_eq!(calculate_fee(1_000_000, 100_000, -890_000), Some(10_000));
         assert_eq!(calculate_fee(1_000_000, 100_000, -900_001), Some(-1));
+    }
+
+    #[test]
+    fn fee_includes_ironwood_net_value() {
+        assert_eq!(calculate_fee(2_045_000, 0, -2_030_000), Some(15_000));
+        assert_eq!(signed_value_sum((2_030_000, true)), -2_030_000);
+        assert_eq!(signed_value_sum((2_030_000, false)), 2_030_000);
+    }
+
+    #[test]
+    fn ironwood_net_value_rejects_unapproved_shielded_spends() {
+        assert!(ensure_no_ironwood_spends(-500_000, -500_000).is_ok());
+        assert!(ensure_no_ironwood_spends(-500_000, 0).is_err());
     }
 
     #[test]

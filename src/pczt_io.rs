@@ -18,12 +18,20 @@ pub(crate) struct Summary {
     sapling_spends: usize,
     sapling_outputs: Vec<SaplingOutputSummary>,
     orchard_actions: usize,
-    ironwood_actions: usize,
+    ironwood_actions: Vec<IronwoodActionSummary>,
+    ironwood_value_sum_zat: i128,
 }
 
 #[derive(Serialize)]
 struct SaplingOutputSummary {
     value_zat: Option<u64>,
+    recipient_hex: Option<String>,
+    user_address: Option<String>,
+}
+
+#[derive(Serialize)]
+struct IronwoodActionSummary {
+    output_value_zat: Option<u64>,
     recipient_hex: Option<String>,
     user_address: Option<String>,
 }
@@ -98,7 +106,10 @@ pub(crate) fn summarize(pczt: &Pczt) -> Summary {
         .iter()
         .map(|output| output.value_zat as u128)
         .sum::<u128>();
-    let fee = policy::calculate_fee(input_total, output_total, *pczt.sapling().value_sum())
+    let ironwood_value_sum = policy::signed_value_sum(*pczt.ironwood().value_sum());
+    let shielded_value_sum = pczt.sapling().value_sum().checked_add(ironwood_value_sum);
+    let fee = shielded_value_sum
+        .and_then(|value_sum| policy::calculate_fee(input_total, output_total, value_sum))
         .filter(|fee| *fee >= 0);
     let sapling_outputs = pczt
         .sapling()
@@ -108,6 +119,16 @@ pub(crate) fn summarize(pczt: &Pczt) -> Summary {
             value_zat: output.value().as_ref().copied(),
             recipient_hex: output.recipient().map(hex::encode),
             user_address: output.user_address().clone(),
+        })
+        .collect();
+    let ironwood_actions = pczt
+        .ironwood()
+        .actions()
+        .iter()
+        .map(|action| IronwoodActionSummary {
+            output_value_zat: action.output().value().as_ref().copied(),
+            recipient_hex: action.output().recipient().as_ref().map(hex::encode),
+            user_address: action.output().user_address().clone(),
         })
         .collect();
     let branch_id = *pczt.global().consensus_branch_id();
@@ -123,6 +144,7 @@ pub(crate) fn summarize(pczt: &Pczt) -> Summary {
         sapling_spends: pczt.sapling().spends().len(),
         sapling_outputs,
         orchard_actions: pczt.orchard().actions().len(),
-        ironwood_actions: pczt.ironwood().actions().len(),
+        ironwood_actions,
+        ironwood_value_sum_zat: ironwood_value_sum,
     }
 }
