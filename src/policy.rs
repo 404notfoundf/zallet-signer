@@ -52,7 +52,7 @@ struct ExpectedOutput {
 struct ExpectedSaplingOutput {
     value_zat: u64,
     recipient_hex: String,
-    user_address: String,
+    user_address: Option<String>,
 }
 
 pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretKey) -> Result<()> {
@@ -218,11 +218,21 @@ pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretK
             "Sapling output {index} recipient does not match policy"
         );
         ensure!(
-            output.user_address().as_deref() == Some(expected.user_address.as_str()),
+            output.user_address().as_deref() == expected.user_address.as_deref(),
             "Sapling output {index} address does not match policy"
         );
-        ensure_address_contains_sapling(&expected.user_address, &recipient)
-            .with_context(|| format!("policy Sapling output {index} address is invalid or does not contain the authorized receiver"))?;
+        if let Some(address) = &expected.user_address {
+            ensure_address_contains_sapling(address, &recipient).with_context(|| {
+                format!(
+                    "policy Sapling output {index} address is invalid or does not contain the authorized receiver"
+                )
+            })?;
+        } else {
+            ensure!(
+                expected.value_zat == 0,
+                "Sapling output {index} with nonzero value requires an authorized address"
+            );
+        }
     }
     Ok(())
 }

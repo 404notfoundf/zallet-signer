@@ -78,7 +78,7 @@ cargo run --release -- inspect --pczt unsigned.pczt
 }
 ```
 
-上面所有值都是格式示例，必须换成你这笔交易的真实授权值；不能照抄这些数值。`outputs` 与 `sapling_outputs` 分别按 PCZT 中各自的顺序列出全部输出，包括找零。Sapling receiver 必须与付款授权中的收款地址解码结果一致。
+上面所有值都是格式示例，必须换成你这笔交易的真实授权值；不能照抄这些数值。`outputs` 与 `sapling_outputs` 分别按 PCZT 中各自的顺序列出全部输出，包括找零。非零金额的 Sapling receiver 必须与付款授权中的收款地址解码结果一致。若 PCZT 含 `value_zat: 0` 且 `user_address: null` 的 Sapling 输出，可在 policy 中按原样填写 `"user_address": null`；签名器仍会逐项核对其零金额和完整 `recipient_hex`。`null` 仅允许用于零金额输出。
 
 ### 3. 签名
 
