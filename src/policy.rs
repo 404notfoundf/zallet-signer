@@ -207,6 +207,12 @@ pub(crate) fn validate_policy(pczt: &Pczt, policy: &Policy, secret_key: &SecretK
         net_fee <= policy.max_fee_zat as i128,
         "fee exceeds policy maximum"
     );
+    let zip317_fee = calculate_zip317_fee(pczt)
+        .context("cannot calculate ZIP-317 fee for unsupported transparent input script")?;
+    ensure!(
+        net_fee == i128::from(zip317_fee.fee_zat),
+        "fee does not match the ZIP-317 fee for this transaction"
+    );
 
     for (index, (output, expected)) in pczt
         .sapling()
@@ -258,6 +264,73 @@ pub(crate) fn calculate_fee(
         .ok()?
         .checked_sub(i128::try_from(transparent_output_total).ok()?)?
         .checked_add(sapling_value_sum)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Zip317Fee {
+    pub(crate) transparent_actions: usize,
+    pub(crate) logical_actions: usize,
+    pub(crate) fee_zat: u64,
+}
+
+pub(crate) fn calculate_zip317_fee(pczt: &Pczt) -> Option<Zip317Fee> {
+    const MARGINAL_FEE_ZAT: u64 = 5_000;
+    const GRACE_ACTIONS: usize = 2;
+    const P2PKH_INPUT_SIZE: usize = 150;
+    const P2PKH_OUTPUT_SIZE: usize = 34;
+
+    let inputs = pczt.transparent().inputs();
+    if inputs
+        .iter()
+        .any(|input| !is_p2pkh_script(input.script_pubkey()))
+    {
+        return None;
+    }
+    let transparent_input_size = inputs.len().checked_mul(P2PKH_INPUT_SIZE)?;
+    let transparent_output_size =
+        pczt.transparent()
+            .outputs()
+            .iter()
+            .try_fold(0usize, |total, output| {
+                let script_len = output.script_pubkey().len();
+                total
+                    .checked_add(8)?
+                    .checked_add(compact_size_len(script_len))?
+                    .checked_add(script_len)
+            })?;
+    let transparent_actions = (transparent_input_size.div_ceil(P2PKH_INPUT_SIZE))
+        .max(transparent_output_size.div_ceil(P2PKH_OUTPUT_SIZE));
+    let sapling_actions = pczt
+        .sapling()
+        .spends()
+        .len()
+        .max(pczt.sapling().outputs().len());
+    let logical_actions = transparent_actions
+        .checked_add(sapling_actions)?
+        .checked_add(pczt.orchard().actions().len())?
+        .checked_add(pczt.ironwood().actions().len())?;
+    let fee_zat = u64::try_from(logical_actions.max(GRACE_ACTIONS))
+        .ok()?
+        .checked_mul(MARGINAL_FEE_ZAT)?;
+
+    Some(Zip317Fee {
+        transparent_actions,
+        logical_actions,
+        fee_zat,
+    })
+}
+
+fn is_p2pkh_script(script: &[u8]) -> bool {
+    script.len() == 25 && script[..3] == [0x76, 0xa9, 0x14] && script[23..] == [0x88, 0xac]
+}
+
+fn compact_size_len(value: usize) -> usize {
+    match value {
+        0..=252 => 1,
+        253..=65_535 => 3,
+        65_536..=4_294_967_295 => 5,
+        _ => 9,
+    }
 }
 
 fn verify_sapling_outputs(pczt: &Pczt) -> Result<()> {

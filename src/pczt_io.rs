@@ -15,11 +15,19 @@ pub(crate) struct Summary {
     inputs: Vec<InputSummary>,
     outputs: Vec<OutputSummary>,
     fee_zat: Option<i128>,
+    zip317_fee: Option<Zip317FeeSummary>,
     sapling_spends: usize,
     sapling_outputs: Vec<SaplingOutputSummary>,
     orchard_actions: usize,
     ironwood_actions: Vec<IronwoodActionSummary>,
     ironwood_value_sum_zat: i128,
+}
+
+#[derive(Serialize)]
+struct Zip317FeeSummary {
+    transparent_actions: usize,
+    logical_actions: usize,
+    fee_zat: u64,
 }
 
 #[derive(Serialize)]
@@ -111,6 +119,11 @@ pub(crate) fn summarize(pczt: &Pczt) -> Summary {
     let fee = shielded_value_sum
         .and_then(|value_sum| policy::calculate_fee(input_total, output_total, value_sum))
         .filter(|fee| *fee >= 0);
+    let zip317_fee = policy::calculate_zip317_fee(pczt).map(|fee| Zip317FeeSummary {
+        transparent_actions: fee.transparent_actions,
+        logical_actions: fee.logical_actions,
+        fee_zat: fee.fee_zat,
+    });
     let sapling_outputs = pczt
         .sapling()
         .outputs()
@@ -141,6 +154,7 @@ pub(crate) fn summarize(pczt: &Pczt) -> Summary {
         inputs,
         outputs,
         fee_zat: fee,
+        zip317_fee,
         sapling_spends: pczt.sapling().spends().len(),
         sapling_outputs,
         orchard_actions: pczt.orchard().actions().len(),

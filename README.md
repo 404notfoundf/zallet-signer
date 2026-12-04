@@ -42,7 +42,7 @@ The previous `--key <PKCS#8 PEM>` option remains available. Back up the encrypte
 cargo run --release -- inspect --pczt unsigned.pczt
 ```
 
-工具显示交易版本、consensus branch ID、expiry height、透明输入 outpoint/金额/scriptPubKey、透明输出、Sapling 输出，以及 Ironwood Action 的非零输出金额、receiver 和 user address。`fee_zat` 包含 Sapling 与 Ironwood 净值；输入 outpoint 中的 txid 是 PCZT 原始字节顺序，不要自行反转。Zallet `pczt_inspect` 也应单独查看。
+工具显示交易版本、consensus branch ID、expiry height、透明输入 outpoint/金额/scriptPubKey、透明输出、Sapling 输出，以及 Ironwood Action 的非零输出金额、receiver 和 user address。`fee_zat` 是按价值平衡算出的 PCZT 实际手续费；`zip317_fee` 是本 signer 对应 Zallet beta.4 ZIP-317 规则的估算，包含透明、Sapling、Orchard 和 Ironwood action 数。签名时要求实际手续费与该估算完全相同，并仍受 `max_fee_zat` 限制。透明输入估算仅覆盖本 signer 支持的 P2PKH；输入为其他脚本时估算为空且拒绝签名。输入 outpoint 中的 txid 是 PCZT 原始字节顺序，不要自行反转。Zallet `pczt_inspect` 也应单独查看。
 
 ### 2. 写独立授权策略
 
